@@ -70,7 +70,7 @@ df_raw = load_data()
 
 if not df_raw.empty:
     # A. 關鍵字搜尋
-    search_term = st.sidebar.text_input("關鍵字搜尋", placeholder="例如：羽球、VaR、靈感...")
+    search_term = st.sidebar.text_input("關鍵字搜尋", placeholder="例如：羽球、靈感...")
 
     # B. 頻道多選器
     all_categories = sorted(df_raw['category'].unique())
@@ -115,8 +115,14 @@ else:
         top_category = df['category'].value_counts().idxmax() if not df.empty else "無"
         st.metric(label="最常出沒頻道", value=top_category)
     with m_col4:
-        top_tag = df.explode('tags')['tags'].mode().iloc[0] if not df.explode('tags')['tags'].empty else "無"
-        st.metric(label="最常使用標籤", value=top_tag)
+        # 先把標籤攤平，並「剔除空值」
+        valid_tags = df.explode('tags')['tags'].dropna()
+        # 確保過濾完空值後，真的還有標籤存在，再抓取第一名
+        if not valid_tags.empty:
+            top_tag = valid_tags.mode().iloc[0]
+        else:
+            top_tag = "無"   
+        st.metric(label="🏷️ 最常使用標籤", value=top_tag)
 
     st.divider()
 
