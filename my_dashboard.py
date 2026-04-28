@@ -8,7 +8,7 @@ from datetime import datetime
 # 0. 頁面基礎設定
 # ==========================================
 st.set_page_config(
-    page_title="個人數位大腦 | 生活與學習分析",
+    page_title="個人數位記錄 | 生活與學習分析",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -99,7 +99,7 @@ else:
 # ==========================================
 # 3. 主畫面佈局
 # ==========================================
-st.title("個人數位大腦 | 生活與學習分析")
+st.title("個人數位記錄 | 生活與學習分析")
 st.caption(f"數據最後更新時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
 if df_raw.empty:
