@@ -2,11 +2,23 @@ import streamlit as st
 from supabase import create_client, Client
 import pandas as pd
 import plotly.express as px
+from datetime import datetime
 
 # ==========================================
 # 0. 頁面基礎設定
 # ==========================================
-st.set_page_config(page_title="個人動態儀表板", page_icon="📊", layout="wide")
+st.set_page_config(
+    page_title="個人數位大腦 | 生活與學習分析",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# 隱藏預設的 Streamlit 樣式以提升美觀
+st.markdown("""
+    <style>
+    .stMetric { background-color: #ffffff; padding: 15px; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+    </style>
+    """, unsafe_allow_html=True)
 
 # ==========================================
 # 1. 資料庫連線與抓取 (快取機制優化)
@@ -24,170 +36,157 @@ def init_connection() -> Client:
 
 supabase = init_connection()
 
-@st.cache_data(ttl=300) # 快取 5 分鐘
+@st.cache_data(ttl=60) # 快取縮短為 1 分鐘，提升即時性
 def load_data():
     """抓取並清理 Supabase 資料"""
-    # 抓取 daily_records 所有資料並依時間遞減排序
     response = supabase.table("daily_records").select("*").order("created_at", desc=True).execute()
     
-    # 如果完全沒有資料，回傳空的 DataFrame
     if not response.data:
         return pd.DataFrame()
         
     df = pd.DataFrame(response.data)
     
-    # 資料清理與時間轉換 (處理潛在的空值錯誤)
     if not df.empty and 'created_at' in df.columns:
-        # 將 UTC 時間轉為台灣時間 (GMT+8)
+        # 時間轉換與特徵工程
         df['created_at'] = pd.to_datetime(df['created_at']).dt.tz_convert('Asia/Taipei')
-        # 建立純日期欄位，方便後續做日曆分析
         df['date'] = df['created_at'].dt.date
-        # 確保 category 和 tags 欄位沒有 NaN
+        
+        # 萃取「星期」與「小時」供熱點圖使用
+        weekday_map = {0: '一', 1: '二', 2: '三', 3: '四', 4: '五', 5: '六', 6: '日'}
+        df['weekday_num'] = df['created_at'].dt.dayofweek
+        df['weekday'] = df['weekday_num'].map(weekday_map)
+        df['hour'] = df['created_at'].dt.hour
+        
         df['category'] = df['category'].fillna("未分類")
+        df['content'] = df['content'].fillna("")
         
     return df
 
 # ==========================================
-# 2. 畫面佈局與視覺化邏輯
+# 2. 側邊欄：進階過濾系統
 # ==========================================
-st.title("📊 個人生活與學習動態儀表板")
-st.markdown("透過 Discord 自動化紀錄的個人數據中心")
+st.sidebar.title("篩選與檢索")
+df_raw = load_data()
 
-# 載入資料
-df = load_data()
+if not df_raw.empty:
+    # A. 關鍵字搜尋
+    search_term = st.sidebar.text_input("關鍵字搜尋", placeholder="例如：羽球、VaR、靈感...")
 
-# 檢查是否有資料
-if df.empty:
-    st.warning("⚠️ 目前資料庫中沒有任何紀錄。請先至 Discord 傳送幾則訊息來啟動系統！")
+    # B. 頻道多選器
+    all_categories = sorted(df_raw['category'].unique())
+    selected_category = st.sidebar.multiselect("頻道分類", options=all_categories, default=all_categories)
+
+    # C. 日期範圍篩選
+    min_date = df_raw['date'].min()
+    max_date = df_raw['date'].max()
+    date_range = st.sidebar.date_input("日期範圍", [min_date, max_date])
+
+    # --- 執行資料過濾 ---
+    mask = df_raw['category'].isin(selected_category)
+    
+    if search_term:
+        df_raw['tags_str'] = df_raw['tags'].apply(lambda x: " ".join(x) if isinstance(x, list) else "")
+        mask &= (df_raw['content'].str.contains(search_term, case=False, na=False) | 
+                 df_raw['tags_str'].str.contains(search_term, case=False, na=False))
+                 
+    if len(date_range) == 2:
+        mask &= (df_raw['date'] >= date_range[0]) & (df_raw['date'] <= date_range[1])
+        
+    df = df_raw[mask]
+else:
+    df = df_raw
+
+# ==========================================
+# 3. 主畫面佈局
+# ==========================================
+st.title("個人數位大腦 | 生活與學習分析")
+st.caption(f"數據最後更新時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+
+if df_raw.empty:
+    st.warning("目前資料庫中沒有任何紀錄。請先至 Discord 傳送幾則訊息來啟動系統！")
 else:
     # --- 頂部數據總覽 (Metrics) ---
-    st.subheader("📌 數據總覽")
-    col1, col2, col3 = st.columns(3)
-    
-    with col1:
+    m_col1, m_col2, m_col3, m_col4 = st.columns(4)
+    with m_col1:
         st.metric(label="總紀錄筆數", value=f"{len(df)} 筆")
-    with col2:
-        top_category = df['category'].value_counts().idxmax()
+    with m_col2:
+        st.metric(label="活躍天數", value=f"{df['date'].nunique()} 天")
+    with m_col3:
+        top_category = df['category'].value_counts().idxmax() if not df.empty else "無"
         st.metric(label="最常出沒頻道", value=top_category)
-    with col3:
-        latest_record = df['created_at'].max().strftime("%Y/%m/%d %H:%M")
-        st.metric(label="最後更新時間", value=latest_record)
+    with m_col4:
+        top_tag = df.explode('tags')['tags'].mode().iloc[0] if not df.explode('tags')['tags'].empty else "無"
+        st.metric(label="最常使用標籤", value=top_tag)
 
     st.divider()
 
-    # --- 圖表區 (Plotly) ---
-    st.subheader("📈 頻道紀錄分佈")
-    
-    # 計算各分類的數量並繪圖
-    cat_counts = df['category'].value_counts().reset_index()
-    cat_counts.columns = ['category', 'count']
-    
-    fig = px.bar(
-        cat_counts, 
-        x='category', 
-        y='count', 
-        color='category', 
-        text_auto=True,
-        labels={'category': '頻道分類', 'count': '紀錄筆數'},
-        template="plotly_white"
-    )
-    # 隱藏圖例以保持版面簡潔
-    fig.update_layout(showlegend=False) 
-    st.plotly_chart(fig, use_container_width=True)
+    # --- 視覺化圖表區 (使用 Tabs 分頁保持畫面整潔) ---
+    tab1, tab2, tab3 = st.tabs(["分佈與趨勢", "24小時熱點", "標籤排行"])
 
-    st.divider()
+    with tab1:
+        c1, c2 = st.columns(2)
+        with c1:
+            st.subheader("頻道紀錄分佈")
+            cat_counts = df['category'].value_counts().reset_index()
+            cat_counts.columns = ['category', 'count']
+            fig_bar = px.bar(cat_counts, x='category', y='count', color='category', 
+                             text_auto=True, template="plotly_white")
+            fig_bar.update_layout(showlegend=False, xaxis_title="頻道分類", yaxis_title="紀錄筆數")
+            st.plotly_chart(fig_bar, use_container_width=True)
+            
+        with c2:
+            st.subheader("每日紀錄趨勢")
+            daily_count = df.groupby('date').size().reset_index(name='count')
+            fig_trend = px.line(daily_count, x='date', y='count', markers=True, template="plotly_white")
+            fig_trend.update_layout(xaxis_title="日期", yaxis_title="紀錄筆數")
+            fig_trend.update_xaxes(type='category') 
+            st.plotly_chart(fig_trend, use_container_width=True)
 
-    # --- 標籤熱度分析區 ---
-    st.subheader("🏷️ 標籤熱度排行")
-    
-    # 1. 排除沒有標籤的紀錄，並將 tags 陣列攤平 (explode)
-    tags_df = df.dropna(subset=['tags']).explode('tags')
-    
-    if not tags_df.empty:
-        # 2. 計算每個標籤的出現次數，取前 10 名
-        tags_count = tags_df['tags'].value_counts().reset_index().head(10)
-        tags_count.columns = ['標籤', '次數']
+    with tab2:
+        st.subheader("活動時段分佈 (Punch Card)")
+        # 計算 星期幾 vs 小時 的紀錄次數
+        heatmap_data = df.groupby(['weekday_num', 'weekday', 'hour']).size().reset_index(name='count')
         
-        # 3. 畫出橫向長條圖 (適合文字較長的標籤)
-        fig_tags = px.bar(
-            tags_count, 
-            x='次數', 
-            y='標籤', 
-            orientation='h', # 橫向顯示
-            color='次數',
-            color_continuous_scale='Blues', # 套用漸層藍色
-            text_auto=True
+        # 繪製密度熱力圖
+        fig_heat = px.density_heatmap(
+            heatmap_data, 
+            x="hour", 
+            y="weekday", 
+            z="count",
+            color_continuous_scale="Teal",
+            labels={'hour': '時間 (24小時制)', 'weekday': '星期', 'count': '筆數'}
         )
-        # 讓排名第一的在最上面
-        fig_tags.update_layout(yaxis={'categoryorder':'total ascending'})
-        st.plotly_chart(fig_tags, use_container_width=True)
-    else:
-        st.info("目前還沒有使用過 #標籤 喔！")
+        # 強制 Y 軸照星期一到日排序，X 軸顯示 0-23
+        fig_heat.update_layout(
+            yaxis={'categoryarray': ['一', '二', '三', '四', '五', '六', '日']},
+            xaxis={'tickmode': 'linear', 'tick0': 0, 'dtick': 1, 'range': [-0.5, 23.5]}
+        )
+        st.plotly_chart(fig_heat, use_container_width=True)
 
-    st.divider()
-
-    # --- 每日活動趨勢區 ---
-    st.subheader("📅 每日紀錄趨勢")
-    
-    # 1. 以日期 (date) 為單位進行群組統計
-    daily_count = df.groupby('date').size().reset_index(name='紀錄筆數')
-    
-    # 2. 畫出時間序列摺線圖
-    fig_trend = px.line(
-        daily_count, 
-        x='date', 
-        y='紀錄筆數', 
-        markers=True, # 顯示資料點
-        labels={'date': '日期'}
-    )
-    # 讓 X 軸顯示得更乾淨，並補滿日期的空缺
-    fig_trend.update_xaxes(type='category') 
-    st.plotly_chart(fig_trend, use_container_width=True)
+    with tab3:
+        st.subheader("標籤熱度排行 (Top 10)")
+        tags_df = df.dropna(subset=['tags']).explode('tags')
+        if not tags_df.empty:
+            tags_count = tags_df['tags'].value_counts().reset_index().head(10)
+            tags_count.columns = ['標籤', '次數']
+            fig_tags = px.bar(tags_count, x='次數', y='標籤', orientation='h', 
+                              color='次數', color_continuous_scale='Blues', text_auto=True)
+            fig_tags.update_layout(yaxis={'categoryorder':'total ascending'}, xaxis_title="出現次數", yaxis_title="")
+            st.plotly_chart(fig_tags, use_container_width=True)
+        else:
+            st.info("目前過濾條件下沒有標籤數據。")
 
     st.divider()
 
     # --- 原始資料檢視區 ---
-    st.subheader("📝 歷史紀錄回顧")
+    st.subheader("歷史紀錄回顧")
     
-    # 建立側邊欄過濾器
-    st.sidebar.header("篩選條件")
-    
-    # 1. 新增文字搜尋框
-    search_term = st.sidebar.text_input("🔍 關鍵字搜尋：", placeholder="例如：羽球、靈感...")
-    
-    # 2. 頻道多選器
-    selected_category = st.sidebar.multiselect(
-        "選擇要檢視的頻道：", 
-        options=df['category'].unique(),
-        default=df['category'].unique()
-    )
-    
-    # --- 執行資料過濾 ---
-    # 先依頻道過濾
-    filtered_df = df[df['category'].isin(selected_category)].copy()
-    
-    # 再依關鍵字過濾 (如果使用者有輸入文字)
-    if search_term and not filtered_df.empty:
-        # 將 tags 陣列轉成文字，方便一起搜尋
-        filtered_df['tags_str'] = filtered_df['tags'].apply(lambda x: " ".join(x) if isinstance(x, list) else "")
-        
-        # 核心搜尋邏輯：內文包含關鍵字 OR 標籤包含關鍵字 (忽略大小寫)
-        mask = (
-            filtered_df['content'].str.contains(search_term, case=False, na=False) | 
-            filtered_df['tags_str'].str.contains(search_term, case=False, na=False)
-        )
-        filtered_df = filtered_df[mask]
-
-    # --- 顯示結果 ---
-    if filtered_df.empty:
-        st.info("找不到符合條件的紀錄，換個關鍵字試試看吧！")
+    if df.empty:
+        st.info("找不到符合條件的紀錄，換個關鍵字或日期範圍試試看吧！")
     else:
-        # 將時間格式化得比較好閱讀
-        filtered_df['created_at'] = filtered_df['created_at'].dt.strftime('%Y-%m-%d %H:%M')
+        display_df = df[['created_at', 'category', 'tags', 'content']].copy()
+        display_df['created_at'] = display_df['created_at'].dt.strftime('%Y-%m-%d %H:%M')
         
-        display_df = filtered_df[['created_at', 'category', 'tags', 'content']]
-        
-        # 顯示互動式表格
         st.dataframe(
             display_df, 
             column_config={
@@ -198,4 +197,13 @@ else:
             },
             use_container_width=True,
             hide_index=True
+        )
+        
+        # 匯出 CSV 按鈕
+        csv_data = display_df.to_csv(index=False).encode('utf-8-sig')
+        st.download_button(
+            label="匯出當前篩選數據為 CSV", 
+            data=csv_data, 
+            file_name="my_digital_brain_records.csv", 
+            mime="text/csv"
         )
