@@ -100,7 +100,7 @@ else:
 # 3. 主畫面佈局
 # ==========================================
 st.title("個人數位記錄 | 生活與學習分析")
-st.caption(f"數據最後更新時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+st.caption(f"數據最後更新時間：{pd.Timestamp.now('Asia/Taipei').strftime('%Y-%m-%d %H:%M:%S')}")
 
 if df_raw.empty:
     st.warning("目前資料庫中沒有任何紀錄。請先至 Discord 傳送幾則訊息來啟動系統！")
